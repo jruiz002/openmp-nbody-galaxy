@@ -1,0 +1,25 @@
+# Objetos compilados
+obj/
+*.o
+
+# Ejecutables
+screensaver
+screensaver.exe
+
+# Directorios de build de CMake (Windows/macOS/Linux)
+build/
+build_*/
+out/
+CMakeFiles/
+CMakeCache.txt
+
+# vcpkg (Windows)
+vcpkg_installed/
+
+# Resultados de benchmark
+*.csv
+
+# Archivos del SO / IDE
+.DS_Store
+.vscode/
+*.swp
