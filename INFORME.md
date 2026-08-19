@@ -17,7 +17,7 @@ Computación Paralela y Distribuida — Sección 20 — 2024-2
 Catedráticos: Ing. Sebastian Galindo, Ing. Juan Luis García
 
 Integrantes:
-- [Tu nombre completo] — jruiz002
+- José Ruiz — jruiz002
 - Dilary Cruz — dils1809
 - Gerardo Fernández — GerardoFdez7
 
