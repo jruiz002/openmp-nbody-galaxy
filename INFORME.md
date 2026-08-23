@@ -1,10 +1,3 @@
-<!--
-Este documento es un BORRADOR de contenido para el informe del Proyecto #1.
-Cópialo a Word/Google Docs y aplica el formato oficial de informes UVG
-(carátula con escudo, márgenes, tipografía, numeración de página, etc.),
-ya que Markdown no puede replicar ese formato exacto.
--->
-
 # Carátula
 
 **Universidad del Valle de Guatemala**
@@ -21,7 +14,7 @@ Integrantes:
 - Dilary Cruz — dils1809
 - Gerardo Fernández — GerardoFdez7
 
-Fecha de entrega: [dd/mm/aaaa]
+Fecha de entrega: [02/09/2026]
 
 ---
 
