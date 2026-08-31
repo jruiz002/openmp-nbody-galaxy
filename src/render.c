@@ -11,6 +11,11 @@
 
 #define ATTRACTOR_GLOW_LAYERS 5
 
+// Tamaño del lote de puntos enviado a SDL_RenderDrawPoints por llamada. No
+// limita cuántas estrellas de fondo pueden dibujarse: el lote se vacía y se
+// reutiliza tantas veces como haga falta.
+#define STARFIELD_BATCH 512
+
 // Rapidez (px/s) a partir de la cual una estrella se considera "máximamente
 // energética" al calcular su color. Debe ir en línea con MAX_VELOCITY.
 #define COLOR_SPEED_SCALE 600.0f
@@ -36,6 +41,18 @@ bool init_render(int width, int height, bool vsync, SDL_Window** window, SDL_Ren
     if (vsync) renderer_flags |= SDL_RENDERER_PRESENTVSYNC;
 
     *renderer = SDL_CreateRenderer(*window, -1, renderer_flags);
+    if (!*renderer) {
+        // En máquinas virtuales, escritorio remoto o equipos sin aceleración
+        // por GPU no existe un driver acelerado. Antes de rendirnos,
+        // reintentamos con el renderizador por software: la simulación sigue
+        // siendo válida, solo baja el rendimiento del dibujo.
+        fprintf(stderr, "Aviso: no hay renderizador acelerado (%s). Reintentando por software.\n",
+                SDL_GetError());
+        renderer_flags = SDL_RENDERER_SOFTWARE | SDL_RENDERER_TARGETTEXTURE;
+        if (vsync) renderer_flags |= SDL_RENDERER_PRESENTVSYNC;
+        *renderer = SDL_CreateRenderer(*window, -1, renderer_flags);
+    }
+
     if (!*renderer) {
         fprintf(stderr, "Error al crear el renderizador: %s\n", SDL_GetError());
         SDL_DestroyWindow(*window);
@@ -66,16 +83,19 @@ void draw_starfield(SDL_Renderer* renderer, const BackgroundStar* stars, int cou
 
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
-    // Agrupamos las estrellas de fondo en un único arreglo de puntos por cada
-    // "cubeta" de brillo para minimizar llamadas a SDL (SDL_RenderDrawPoints
-    // dibuja un lote completo en una sola llamada), independientemente de
-    // cuántas estrellas de fondo existan.
-    static SDL_Point bucket[512];
+    // Agrupamos las estrellas de fondo en lotes de puntos por cada "cubeta" de
+    // brillo para minimizar llamadas a SDL (SDL_RenderDrawPoints dibuja un lote
+    // completo en una sola llamada). Cuando el lote se llena se vacía y se
+    // sigue acumulando, de modo que el dibujo es correcto para cualquier
+    // cantidad de estrellas de fondo, no solo hasta el tamaño del lote.
+    SDL_Point bucket[STARFIELD_BATCH];
 
     for (int level = 0; level < 3; ++level) {
         int n = 0;
         Uint8 alpha = (Uint8)(60 + level * 60);
-        for (int i = 0; i < count && n < 512; ++i) {
+        SDL_SetRenderDrawColor(renderer, 200, 210, 255, alpha);
+
+        for (int i = 0; i < count; ++i) {
             // El titileo modula qué "cubeta" de brillo ocupa cada estrella en este instante.
             float twinkle = 0.5f + 0.5f * sinf(elapsed_seconds * 1.5f + stars[i].phase);
             int bucket_level = (int)(twinkle * 3.0f);
@@ -84,10 +104,13 @@ void draw_starfield(SDL_Renderer* renderer, const BackgroundStar* stars, int cou
                 bucket[n].x = (int)stars[i].x;
                 bucket[n].y = (int)stars[i].y;
                 n++;
+                if (n == STARFIELD_BATCH) {
+                    SDL_RenderDrawPoints(renderer, bucket, n);
+                    n = 0;
+                }
             }
         }
         if (n > 0) {
-            SDL_SetRenderDrawColor(renderer, 200, 210, 255, alpha);
             SDL_RenderDrawPoints(renderer, bucket, n);
         }
     }
