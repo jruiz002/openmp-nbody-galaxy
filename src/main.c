@@ -3,6 +3,8 @@
 #include <string.h>
 #include <stdbool.h>
 #include <time.h>
+#include <errno.h>
+#include <limits.h>
 #include <omp.h>
 #include "physics.h"
 #include "render.h"
@@ -11,8 +13,8 @@
 #define DEFAULT_WIDTH 1024
 #define DEFAULT_HEIGHT 768
 #define DEFAULT_ATTRACTORS 2
+#define DEFAULT_BACKGROUND_STARS 250
 #define BENCHMARK_TIMESTEP (1.0f / 60.0f) // Paso fijo usado en modo benchmark
-#define BACKGROUND_STAR_COUNT 250
 
 // Modo de ejecución del cálculo físico.
 typedef enum {
@@ -30,6 +32,7 @@ typedef struct {
     int num_attractors;        // Cantidad de agujeros negros (1..MAX_ATTRACTORS)
     unsigned int seed;          // Semilla del generador pseudoaleatorio
     int benchmark_frames;        // > 0: correr en modo benchmark ese número de frames y salir
+    int background_stars;         // Estrellas decorativas de fondo (no participan de la física)
 } Config;
 
 static void print_usage(const char* prog_name) {
@@ -41,9 +44,73 @@ static void print_usage(const char* prog_name) {
     printf("  -width <num>      Ancho de la ventana, minimo 640 (default: %d)\n", DEFAULT_WIDTH);
     printf("  -height <num>     Alto de la ventana, minimo 480 (default: %d)\n", DEFAULT_HEIGHT);
     printf("  -attractors <num> Cantidad de agujeros negros, 1-%d (default: %d)\n", MAX_ATTRACTORS, DEFAULT_ATTRACTORS);
+    printf("  -bgstars <num>    Estrellas decorativas de fondo, 0 o mas (default: %d)\n", DEFAULT_BACKGROUND_STARS);
     printf("  -seed <num>       Semilla pseudoaleatoria fija (default: hora del sistema)\n");
-    printf("  -benchmark <num>  Ejecuta <num> frames sin limite de FPS, imprime resultados y termina\n");
+    printf("  -benchmark <num>  Ejecuta <num> frames sin limite de FPS y con paso de tiempo\n");
+    printf("                    fijo (reproducible), imprime resultados y termina\n");
     printf("  -help             Muestra esta ayuda\n");
+}
+
+// Convierte una cadena a entero validando que TODA la cadena sea numérica.
+// A diferencia de atoi(), distingue "no es un numero" de "es cero" y rechaza
+// entradas como "12.5", "abc" o "12x" en vez de truncarlas en silencio.
+// @param text Cadena a convertir (puede ser NULL).
+// @param out Salida: valor convertido; solo es válido si la función retorna true.
+// @return true si la conversión fue exitosa y consumió la cadena completa.
+static bool parse_int_strict(const char* text, int* out) {
+    if (!text || *text == '\0') return false;
+
+    char* end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+
+    if (errno == ERANGE) return false;   // Fuera del rango de long
+    if (end == text) return false;       // No habia ningun digito
+    if (*end != '\0') return false;      // Sobraron caracteres ("12.5", "12x")
+    if (value < INT_MIN || value > INT_MAX) return false;
+
+    *out = (int)value;
+    return true;
+}
+
+// Igual que parse_int_strict, pero para la semilla (entero sin signo).
+// @param text Cadena a convertir.
+// @param out Salida: semilla convertida.
+// @return true si la conversión fue exitosa y consumió la cadena completa.
+static bool parse_uint_strict(const char* text, unsigned int* out) {
+    if (!text || *text == '\0') return false;
+    // strtoul acepta "-1" y lo convierte por wraparound a UINT_MAX; aqui
+    // queremos rechazarlo explicitamente en vez de aceptar un valor sorpresa.
+    if (text[0] == '-') return false;
+
+    char* end = NULL;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, 10);
+
+    if (errno == ERANGE) return false;
+    if (end == text) return false;
+    if (*end != '\0') return false;
+    if (value > UINT_MAX) return false;
+
+    *out = (unsigned int)value;
+    return true;
+}
+
+// Indica si `text` es una opcion reconocida por el programa. Sirve para dar un
+// mensaje preciso cuando el usuario escribe una opcion valida pero olvida su
+// valor ("-N" al final de la linea), en vez de reportarla como desconocida.
+// @param text Argumento de la linea de comandos a consultar.
+// @return true si es una de las opciones soportadas.
+static bool is_known_option(const char* text) {
+    static const char* const options[] = {
+        "-N", "-mode", "-threads", "-width", "-height",
+        "-attractors", "-bgstars", "-seed", "-benchmark", "-help"
+    };
+    const int count = (int)(sizeof(options) / sizeof(options[0]));
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(text, options[i]) == 0) return true;
+    }
+    return false;
 }
 
 // Programación defensiva: parsea y valida todos los argumentos antes de usarlos.
@@ -56,13 +123,17 @@ static bool parse_arguments(int argc, char** argv, Config* config) {
     config->num_attractors = DEFAULT_ATTRACTORS;
     config->seed = (unsigned int)time(NULL);
     config->benchmark_frames = 0;
+    config->background_stars = DEFAULT_BACKGROUND_STARS;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-help") == 0) {
             print_usage(argv[0]);
             exit(EXIT_SUCCESS);
         } else if (strcmp(argv[i], "-N") == 0 && i + 1 < argc) {
-            config->N = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->N)) {
+                fprintf(stderr, "Error: -N requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->N <= 0) {
                 fprintf(stderr, "Error: N debe ser mayor a 0.\n");
                 return false;
@@ -78,37 +149,70 @@ static bool parse_arguments(int argc, char** argv, Config* config) {
                 return false;
             }
         } else if (strcmp(argv[i], "-threads") == 0 && i + 1 < argc) {
-            config->threads = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->threads)) {
+                fprintf(stderr, "Error: -threads requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->threads <= 0) {
                 fprintf(stderr, "Error: El numero de hilos debe ser mayor a 0.\n");
                 return false;
             }
         } else if (strcmp(argv[i], "-width") == 0 && i + 1 < argc) {
-            config->width = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->width)) {
+                fprintf(stderr, "Error: -width requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->width < 640) {
                 fprintf(stderr, "Error: El ancho minimo es 640.\n");
                 return false;
             }
         } else if (strcmp(argv[i], "-height") == 0 && i + 1 < argc) {
-            config->height = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->height)) {
+                fprintf(stderr, "Error: -height requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->height < 480) {
                 fprintf(stderr, "Error: El alto minimo es 480.\n");
                 return false;
             }
         } else if (strcmp(argv[i], "-attractors") == 0 && i + 1 < argc) {
-            config->num_attractors = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->num_attractors)) {
+                fprintf(stderr, "Error: -attractors requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->num_attractors < 1 || config->num_attractors > MAX_ATTRACTORS) {
                 fprintf(stderr, "Error: -attractors debe estar entre 1 y %d.\n", MAX_ATTRACTORS);
                 return false;
             }
+        } else if (strcmp(argv[i], "-bgstars") == 0 && i + 1 < argc) {
+            if (!parse_int_strict(argv[++i], &config->background_stars)) {
+                fprintf(stderr, "Error: -bgstars requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
+            if (config->background_stars < 0) {
+                fprintf(stderr, "Error: -bgstars no puede ser negativo.\n");
+                return false;
+            }
         } else if (strcmp(argv[i], "-seed") == 0 && i + 1 < argc) {
-            config->seed = (unsigned int)strtoul(argv[++i], NULL, 10);
+            if (!parse_uint_strict(argv[++i], &config->seed)) {
+                fprintf(stderr, "Error: -seed requiere un entero no negativo, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
         } else if (strcmp(argv[i], "-benchmark") == 0 && i + 1 < argc) {
-            config->benchmark_frames = atoi(argv[++i]);
+            if (!parse_int_strict(argv[++i], &config->benchmark_frames)) {
+                fprintf(stderr, "Error: -benchmark requiere un numero entero, se recibio '%s'.\n", argv[i]);
+                return false;
+            }
             if (config->benchmark_frames <= 0) {
                 fprintf(stderr, "Error: -benchmark requiere una cantidad de frames mayor a 0.\n");
                 return false;
             }
+        } else if (is_known_option(argv[i])) {
+            // La opcion existe pero llegamos aqui porque no traia su valor:
+            // decirlo explicitamente es mas util que "argumento no reconocido".
+            fprintf(stderr, "Error: la opcion '%s' requiere un valor.\n", argv[i]);
+            print_usage(argv[0]);
+            return false;
         } else {
             fprintf(stderr, "Error: Argumento no reconocido '%s'\n", argv[i]);
             print_usage(argv[0]);
@@ -132,6 +236,18 @@ int main(int argc, char** argv) {
     }
 
     if (config.mode == MODE_PARALLEL) {
+        // Advertir (sin abortar) si se piden mas hilos que procesadores
+        // logicos: es una configuracion valida, pero los hilos extra compiten
+        // por los mismos nucleos y normalmente degradan el rendimiento.
+        int available = omp_get_max_threads();
+        if (config.threads > available) {
+            fprintf(stderr,
+                    "Advertencia: se solicitaron %d hilos pero el sistema reporta %d "
+                    "procesadores logicos.\n"
+                    "             El exceso de hilos compite por los mismos nucleos "
+                    "y suele reducir el rendimiento.\n",
+                    config.threads, available);
+        }
         omp_set_num_threads(config.threads);
         printf("Modo PARALELO | hilos=%d | N=%d | atractores=%d\n",
                config.threads, config.N, config.num_attractors);
@@ -171,13 +287,17 @@ int main(int argc, char** argv) {
     init_stars(bodies, config.N, config.num_attractors, config.width, config.height);
     init_trails(trails, config.num_attractors);
 
-    BackgroundStar* starfield = create_starfield(BACKGROUND_STAR_COUNT, config.width, config.height);
-    if (!starfield) {
-        fprintf(stderr, "Error: No se pudo asignar memoria para el campo de estrellas de fondo.\n");
-        free_sim_buffers(&buffers);
-        free(bodies);
-        clean_render(window, renderer);
-        return EXIT_FAILURE;
+    // El campo de estrellas de fondo es opcional: con -bgstars 0 se omite.
+    BackgroundStar* starfield = NULL;
+    if (config.background_stars > 0) {
+        starfield = create_starfield(config.background_stars, config.width, config.height);
+        if (!starfield) {
+            fprintf(stderr, "Error: No se pudo asignar memoria para el campo de estrellas de fondo.\n");
+            free_sim_buffers(&buffers);
+            free(bodies);
+            clean_render(window, renderer);
+            return EXIT_FAILURE;
+        }
     }
 
     // Crear una textura persistente para el efecto de estela (Motion Blur).
@@ -246,7 +366,7 @@ int main(int argc, char** argv) {
             SDL_SetRenderTarget(renderer, blur_texture);
         }
 
-        draw_starfield(renderer, starfield, BACKGROUND_STAR_COUNT, elapsed_seconds);
+        draw_starfield(renderer, starfield, config.background_stars, elapsed_seconds);
         draw_bodies(renderer, bodies, config.N, config.num_attractors, trails);
 
         if (blur_texture) {
@@ -261,6 +381,19 @@ int main(int argc, char** argv) {
             current_fps = frame_count / ((current_time - fps_last_time) / 1000.0f);
             fps_last_time = current_time;
             frame_count = 0;
+
+            // Despliegue de los FPS tambien por consola (ademas del titulo de
+            // la ventana), util cuando la barra de titulo no esta visible o
+            // cuando se quiere dejar registro de la corrida en un archivo.
+            if (config.benchmark_frames == 0) {
+                printf("FPS: %6.1f | N=%d | %s | hilos=%d | E_k=%.2e | fusiones=%d | escapes=%d\n",
+                       current_fps, config.N,
+                       config.mode == MODE_PARALLEL ? "paralelo" : "secuencial",
+                       config.mode == MODE_PARALLEL ? config.threads : 1,
+                       stats.total_kinetic_energy, stats.collisions_this_frame,
+                       stats.escaped_this_frame);
+                fflush(stdout);
+            }
         }
 
         snprintf(title_buffer, sizeof(title_buffer),
