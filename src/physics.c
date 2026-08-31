@@ -28,6 +28,20 @@
 #define CONFINEMENT_FRACTION 0.48f // Fracción del lado menor del canvas donde empieza a actuar el confinamiento
 #define ESCAPE_FRACTION 1.6f       // Distancia (relativa al confinamiento) a la que una estrella se recicla
 
+// Paleta de colores base de las estrellas. Al reciclar una estrella se elige
+// un matiz al azar de esta paleta, de modo que la galaxia muestre varios
+// colores distintos generados pseudoaleatoriamente. El brillo final se modula
+// después con la rapidez del cuerpo al renderizar (ver render.c).
+static const uint8_t STAR_PALETTE[][3] = {
+    {255, 120,  90},  // rojo estelar
+    {255, 180, 110},  // ámbar
+    {255, 245, 220},  // blanco cálido
+    {170, 200, 255},  // azul
+    {205, 160, 255},  // violeta
+    {140, 255, 220},  // turquesa
+};
+#define STAR_PALETTE_SIZE ((int)(sizeof(STAR_PALETTE) / sizeof(STAR_PALETTE[0])))
+
 // ---------------------------------------------------------------------------
 // Generador pseudoaleatorio propio (xorshift32)
 // ---------------------------------------------------------------------------
@@ -149,9 +163,13 @@ static void respawn_star(Body* star, const Body* bodies, int num_attractors,
 
     star->mass = ((float)(sim_rand() % 100) / 10.0f) + 0.1f;
 
-    star->r = 255;
-    star->g = 255;
-    star->b = 255; // El color real se deriva de la velocidad al renderizar
+    // Color base pseudoaleatorio tomado de la paleta estelar. El renderizador
+    // lo modula luego según la rapidez (corrimiento Doppler estilizado), pero
+    // el matiz de cada estrella se elige aquí al azar.
+    int hue = sim_rand() % STAR_PALETTE_SIZE;
+    star->r = STAR_PALETTE[hue][0];
+    star->g = STAR_PALETTE[hue][1];
+    star->b = STAR_PALETTE[hue][2];
 }
 
 // Empuje suave hacia el centro del canvas que solo actúa fuera de un radio

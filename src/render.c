@@ -11,6 +11,10 @@
 
 #define ATTRACTOR_GLOW_LAYERS 5
 
+// Rapidez (px/s) a partir de la cual una estrella se considera "máximamente
+// energética" al calcular su color. Debe ir en línea con MAX_VELOCITY.
+#define COLOR_SPEED_SCALE 600.0f
+
 bool init_render(int width, int height, bool vsync, SDL_Window** window, SDL_Renderer** renderer) {
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         fprintf(stderr, "Error al inicializar SDL2: %s\n", SDL_GetError());
@@ -108,18 +112,21 @@ static void draw_glow(SDL_Renderer* renderer, int cx, int cy, uint8_t r, uint8_t
     SDL_RenderFillRect(renderer, &core);
 }
 
-// Convierte la velocidad de una estrella en un color: rojo (lenta) ->
-// naranja/amarillo (media) -> blanco/azulado (rápida). Es una forma simple
-// de "corrimiento Doppler" estilizado que además ayuda a leer visualmente
-// qué tan energéticas están las órbitas.
-static void speed_to_color(float speed, uint8_t* r, uint8_t* g, uint8_t* b) {
-    int gi = (int)(speed * 0.6f);
-    int bi = (int)(speed * 0.3f);
-    if (gi > 255) gi = 255;
-    if (bi > 255) bi = 255;
-    *r = 255;
-    *g = (uint8_t)gi;
-    *b = (uint8_t)bi;
+// Modula el color base pseudoaleatorio de una estrella (asignado al crearla o
+// reciclarla, ver STAR_PALETTE en physics.c) según su rapidez: las estrellas
+// lentas conservan su matiz original y las rápidas se desplazan hacia el
+// blanco azulado. Es un "corrimiento Doppler" estilizado que deja leer de un
+// vistazo qué tan energética está cada órbita sin perder la variedad de color.
+static void speed_to_color(float speed, uint8_t base_r, uint8_t base_g, uint8_t base_b,
+                            uint8_t* r, uint8_t* g, uint8_t* b) {
+    float t = speed / COLOR_SPEED_SCALE; // 0 = lenta, 1 = muy rápida
+    if (t > 1.0f) t = 1.0f;
+
+    // El canal rojo se satura más despacio que el verde y el azul, para que la
+    // transición pase por tonos cálidos antes de llegar al blanco.
+    *r = (uint8_t)(base_r + (255.0f - base_r) * t * 0.5f);
+    *g = (uint8_t)(base_g + (255.0f - base_g) * t);
+    *b = (uint8_t)(base_b + (255.0f - base_b) * t);
 }
 
 void draw_bodies(SDL_Renderer* renderer, const Body* bodies, int N, int num_attractors, const Trail* trails) {
@@ -158,7 +165,7 @@ void draw_bodies(SDL_Renderer* renderer, const Body* bodies, int N, int num_attr
     for (int i = num_attractors; i < N; ++i) {
         float speed = sqrtf(bodies[i].vx * bodies[i].vx + bodies[i].vy * bodies[i].vy);
         uint8_t r, g, b;
-        speed_to_color(speed, &r, &g, &b);
+        speed_to_color(speed, bodies[i].r, bodies[i].g, bodies[i].b, &r, &g, &b);
 
         SDL_SetRenderDrawColor(renderer, r, g, b, 220);
         SDL_Rect core = { (int)bodies[i].x, (int)bodies[i].y, STAR_CORE_RADIUS + 1, STAR_CORE_RADIUS + 1 };
