@@ -49,10 +49,10 @@ BackgroundStar* create_starfield(int count, int width, int height) {
     if (!stars) return NULL;
 
     for (int i = 0; i < count; ++i) {
-        stars[i].x = (float)(rand() % width);
-        stars[i].y = (float)(rand() % height);
-        stars[i].phase = ((float)rand() / (float)RAND_MAX) * 2.0f * (float)M_PI;
-        stars[i].brightness = (uint8_t)(40 + rand() % 90); // Brillo tenue, no compiten con la galaxia
+        stars[i].x = (float)(sim_rand() % width);
+        stars[i].y = (float)(sim_rand() % height);
+        stars[i].phase = ((float)sim_rand() / (float)SIM_RAND_MAX) * 2.0f * (float)M_PI;
+        stars[i].brightness = (uint8_t)(40 + sim_rand() % 90); // Brillo tenue, no compiten con la galaxia
     }
     return stars;
 }

@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
         printf("Modo SECUENCIAL | N=%d | atractores=%d\n", config.N, config.num_attractors);
     }
 
-    srand(config.seed);
+    sim_srand(config.seed);
 
     SDL_Window* window = NULL;
     SDL_Renderer* renderer = NULL;

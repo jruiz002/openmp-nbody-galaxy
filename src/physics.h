@@ -2,6 +2,7 @@
 #define PHYSICS_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 // Cantidad máxima de atractores (agujeros negros) soportados por la simulación.
 #define MAX_ATTRACTORS 4
@@ -39,6 +40,32 @@ typedef struct {
     int collisions_this_frame;  // Estrellas absorbidas por un atractor en este frame
     int escaped_this_frame;     // Estrellas recicladas por salir demasiado lejos del canvas
 } SimStats;
+
+// Valor máximo que puede devolver sim_rand(), análogo a RAND_MAX.
+#define SIM_RAND_MAX 0x7FFFFFFFu
+
+/**
+ * Siembra el generador pseudoaleatorio propio de la simulación.
+ *
+ * La simulación NO usa rand() de la biblioteca estándar. En Windows (UCRT)
+ * rand() mantiene su semilla POR HILO: srand() en el hilo principal no afecta
+ * a los hilos que crea OpenMP, así que el resultado dependía de qué hilo
+ * ejecutara cada sección y la opción -seed no era reproducible en modo
+ * paralelo. Con un generador propio y explícito la simulación es reproducible
+ * en cualquier sistema operativo y para cualquier cantidad de hilos.
+ *
+ * @param seed Semilla inicial (cualquier valor; el 0 se reemplaza internamente
+ *             porque el algoritmo xorshift no admite estado cero).
+ */
+void sim_srand(unsigned int seed);
+
+/**
+ * Devuelve el siguiente entero pseudoaleatorio de la secuencia.
+ * No es reentrante: debe llamarse desde un solo hilo a la vez (en la versión
+ * paralela solo se usa dentro de la sección `omp single`).
+ * @return Entero pseudoaleatorio en el rango [0, SIM_RAND_MAX].
+ */
+unsigned int sim_rand(void);
 
 /**
  * Inicializa un atractor en índice `index`, colocándolo en órbita circular

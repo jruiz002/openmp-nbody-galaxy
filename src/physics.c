@@ -29,6 +29,42 @@
 #define ESCAPE_FRACTION 1.6f       // Distancia (relativa al confinamiento) a la que una estrella se recicla
 
 // ---------------------------------------------------------------------------
+// Generador pseudoaleatorio propio (xorshift32)
+// ---------------------------------------------------------------------------
+//
+// Se implementa aquí en vez de usar rand() de la biblioteca estándar por dos
+// razones concretas, ambas verificadas experimentalmente durante el desarrollo:
+//
+//   1. En Windows (UCRT) rand() guarda su semilla POR HILO. Un srand() en el
+//      hilo principal no afecta a los hilos que crea OpenMP, así que llamar
+//      rand() desde una región paralela devolvía la secuencia por defecto
+//      (sin sembrar) y el resultado cambiaba según qué hilo ejecutara la
+//      sección: la opción -seed simplemente no funcionaba en modo paralelo.
+//   2. rand() no es reentrante y tanto su calidad como su RAND_MAX varían
+//      entre plataformas, lo que impide comparar corridas de distintos
+//      equipos en la bitácora de pruebas.
+//
+// Con estado explícito, la secuencia es idéntica en cualquier sistema
+// operativo y para cualquier cantidad de hilos.
+
+static unsigned int rng_state = 1u;
+
+void sim_srand(unsigned int seed) {
+    // xorshift no admite estado cero (se quedaría atascado en 0), así que
+    // sustituimos ese caso por una constante arbitraria distinta de cero.
+    rng_state = (seed == 0u) ? 0x9E3779B9u : seed;
+}
+
+unsigned int sim_rand(void) {
+    unsigned int x = rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rng_state = x;
+    return x & SIM_RAND_MAX;
+}
+
+// ---------------------------------------------------------------------------
 // Utilidades internas
 // ---------------------------------------------------------------------------
 
@@ -50,14 +86,14 @@ static void limit_velocity(Body* b) {
 // ligada a él en vez de "olvidar" que el atractor también se mueve.
 static void respawn_star(Body* star, const Body* bodies, int num_attractors,
                           int width, int height) {
-    int host = rand() % num_attractors;
+    int host = sim_rand() % num_attractors;
     const Body* attractor = &bodies[host];
 
-    float angle = ((float)rand() / (float)RAND_MAX) * 2.0f * (float)M_PI;
+    float angle = ((float)sim_rand() / (float)SIM_RAND_MAX) * 2.0f * (float)M_PI;
 
     // Distribución cuadrática inversa: concentra más estrellas cerca del
     // anfitrión, dejando algunas en órbitas lejanas para dar profundidad.
-    float r_rand = (float)rand() / (float)RAND_MAX;
+    float r_rand = (float)sim_rand() / (float)SIM_RAND_MAX;
     float min_dim = (float)(width < height ? width : height);
     float radius = r_rand * r_rand * (min_dim * 0.45f) + 40.0f;
 
@@ -72,7 +108,7 @@ static void respawn_star(Body* star, const Body* bodies, int num_attractors,
     star->vx = attractor->vx - sinf(angle) * orbital_speed;
     star->vy = attractor->vy + cosf(angle) * orbital_speed;
 
-    star->mass = ((float)(rand() % 100) / 10.0f) + 0.1f;
+    star->mass = ((float)(sim_rand() % 100) / 10.0f) + 0.1f;
 
     star->r = 255;
     star->g = 255;
@@ -329,7 +365,7 @@ void update_physics_par(Body* bodies, int N, int num_attractors, float dt,
                     // Sección crítica: varias estrellas de distintos hilos
                     // pueden colisionar con el MISMO atractor en el mismo
                     // frame, así que la escritura en pending_mass[] (memoria
-                    // compartida) y el uso de rand() (no reentrante) dentro
+                    // compartida) y el uso de sim_rand() (no reentrante) dentro
                     // de respawn_star() deben serializarse.
                     #pragma omp critical(attractor_merge)
                     {
