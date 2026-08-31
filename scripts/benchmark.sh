@@ -10,12 +10,13 @@
 #
 # Salida: CSV por stdout con columnas mode,N,attractors,threads,frames,elapsed_ms,avg_fps
 # Redirige la salida a un archivo para guardar los resultados, por ejemplo:
-#   ./scripts/benchmark.sh ./screensaver 600 > resultados.csv
+#   ./scripts/benchmark.sh ./screensaver 100 > resultados.csv
 
 set -euo pipefail
 
 BIN="${1:-./screensaver}"
-FRAMES="${2:-600}"
+FRAMES="${2:-100}"   # 100 frames bastan para una media estable;
+                     # con 600 y N=8000 la bateria completa tarda mas de una hora
 
 if [ ! -x "$BIN" ]; then
     echo "Error: no se encontro el ejecutable '$BIN'. Compila primero con 'make' o CMake." >&2
@@ -25,7 +26,9 @@ fi
 N_VALUES=(500 1000 2000 4000 8000)
 THREAD_VALUES=(1 2 4 8)
 ATTRACTORS=2
-REPETITIONS=2 # cada combinacion se corre 2 veces -> con 5 N x (1 seq + 4 threads) x 2 = 50 mediciones
+# La rubrica (Anexo 3) exige un minimo de 10 mediciones por prueba.
+# 5 valores de N x (1 seq + 4 configuraciones de hilos) x 10 = 250 mediciones.
+REPETITIONS=10
 
 echo "mode,N,attractors,threads,frames,elapsed_ms,avg_fps"
 

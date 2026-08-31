@@ -1,4 +1,7 @@
-CC = gcc-14
+# Compilador con soporte OpenMP. En macOS con Homebrew suele ser gcc-14 o
+# gcc-15 (AppleClang no trae OpenMP); en Linux y MinGW basta con 'gcc'.
+# Se puede sobreescribir desde la linea de comandos:  make CC=gcc-14
+CC ?= gcc
 CFLAGS = -Wall -Wextra -O3 -fopenmp
 LDFLAGS = -fopenmp -lm
 

@@ -6,6 +6,13 @@ obj/
 screensaver
 screensaver.exe
 
+# DLLs de SDL2 copiadas junto al ejecutable en Windows
+*.dll
+
+# Directorios temporales de verificacion / auditoria
+audit_build/
+vbuild/
+
 # Directorios de build de CMake (Windows/macOS/Linux)
 build/
 build_*/
@@ -16,8 +23,10 @@ CMakeCache.txt
 # vcpkg (Windows)
 vcpkg_installed/
 
-# Resultados de benchmark
+# Resultados de benchmark. Se versiona resultados_auditoria.csv porque es la
+# evidencia cruda que respalda el Anexo 3 del informe.
 *.csv
+!resultados_auditoria.csv
 
 # Archivos del SO / IDE
 .DS_Store
