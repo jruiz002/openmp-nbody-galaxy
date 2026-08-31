@@ -65,6 +65,45 @@ unsigned int sim_rand(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Buffers de trabajo de la simulación
+// ---------------------------------------------------------------------------
+
+bool init_sim_buffers(SimBuffers* buffers, int N) {
+    buffers->accel_x = NULL;
+    buffers->accel_y = NULL;
+    buffers->respawn_target = NULL;
+    buffers->capacity = 0;
+    if (N <= 0) return false;
+
+    buffers->accel_x = (float*)malloc((size_t)N * sizeof(float));
+    buffers->accel_y = (float*)malloc((size_t)N * sizeof(float));
+    buffers->respawn_target = (unsigned char*)malloc((size_t)N * sizeof(unsigned char));
+
+    // Si alguna de las tres reservas falla, liberamos las que sí funcionaron
+    // para no dejar memoria colgada, y reportamos el fallo.
+    if (!buffers->accel_x || !buffers->accel_y || !buffers->respawn_target) {
+        free_sim_buffers(buffers);
+        return false;
+    }
+
+    buffers->capacity = N;
+    return true;
+}
+
+void free_sim_buffers(SimBuffers* buffers) {
+    if (!buffers) return;
+    free(buffers->accel_x);
+    free(buffers->accel_y);
+    free(buffers->respawn_target);
+    // Dejar los punteros en NULL evita una doble liberación si se vuelve a
+    // llamar a esta función durante la limpieza de una ruta de error.
+    buffers->accel_x = NULL;
+    buffers->accel_y = NULL;
+    buffers->respawn_target = NULL;
+    buffers->capacity = 0;
+}
+
+// ---------------------------------------------------------------------------
 // Utilidades internas
 // ---------------------------------------------------------------------------
 
@@ -234,13 +273,21 @@ static void push_trail(Trail* trail, float x, float y) {
 // ---------------------------------------------------------------------------
 
 void update_physics_seq(Body* bodies, int N, int num_attractors, float dt,
-                         int width, int height, Trail* trails, SimStats* stats) {
+                         int width, int height, Trail* trails, SimStats* stats,
+                         SimBuffers* buffers) {
     float pending_mass[MAX_ATTRACTORS] = {0};
     int collisions = 0;
     int escaped = 0;
     float total_ke = 0.0f;
 
-    // Fase 1: ley de gravitación universal (N x N) + confinamiento + integración de Euler.
+    float* accel_x = buffers->accel_x;
+    float* accel_y = buffers->accel_y;
+    unsigned char* respawn_target = buffers->respawn_target;
+
+    // Fase 1a: ley de gravitación universal (N x N) + confinamiento.
+    // El arreglo `bodies` solo se LEE aquí: las aceleraciones resultantes se
+    // guardan aparte para integrarlas después. Esta separación es la que
+    // permite que la versión paralela dé exactamente el mismo resultado.
     for (int i = 0; i < N; ++i) {
         float fx = 0.0f, fy = 0.0f;
 
@@ -257,36 +304,51 @@ void update_physics_seq(Body* bodies, int N, int num_attractors, float dt,
         }
 
         apply_confinement(&bodies[i], width, height, &fx, &fy);
+        accel_x[i] = fx;
+        accel_y[i] = fy;
+    }
 
-        bodies[i].vx += fx * dt;
-        bodies[i].vy += fy * dt;
+    // Fase 1b: integración de Euler-Cromer (solo se ESCRIBE bodies[i]).
+    for (int i = 0; i < N; ++i) {
+        bodies[i].vx += accel_x[i] * dt;
+        bodies[i].vy += accel_y[i] * dt;
         limit_velocity(&bodies[i]);
         bodies[i].x += bodies[i].vx * dt;
         bodies[i].y += bodies[i].vy * dt;
     }
 
-    // Fase 2: colisiones estrella-atractor (fusión de masa) y reciclaje de estrellas perdidas.
+    // Fase 2: detección de colisiones estrella-atractor y de estrellas
+    // perdidas. Solo se MARCA qué hacer con cada estrella; ni la fusión de
+    // masa ni el reciclaje ocurren aquí. Ambos se resuelven en la fase 3,
+    // recorriendo los índices en orden.
     for (int i = num_attractors; i < N; ++i) {
-        bool recycled = false;
-        for (int k = 0; k < num_attractors && !recycled; ++k) {
+        respawn_target[i] = RESPAWN_NONE;
+        for (int k = 0; k < num_attractors; ++k) {
             float dx = bodies[i].x - bodies[k].x;
             float dy = bodies[i].y - bodies[k].y;
             float dist = sqrtf(dx * dx + dy * dy);
             float merge_radius = ATTRACTOR_BASE_RADIUS + bodies[k].mass * ATTRACTOR_RADIUS_SCALE;
             if (dist < merge_radius) {
-                pending_mass[k] += bodies[i].mass;
+                respawn_target[i] = (unsigned char)(k + 1);
                 collisions++;
-                respawn_star(&bodies[i], bodies, num_attractors, width, height);
-                recycled = true;
+                break;
             }
         }
-        if (!recycled && has_escaped(&bodies[i], width, height)) {
-            respawn_star(&bodies[i], bodies, num_attractors, width, height);
+        if (respawn_target[i] == RESPAWN_NONE && has_escaped(&bodies[i], width, height)) {
+            respawn_target[i] = RESPAWN_ESCAPED;
             escaped++;
         }
     }
 
-    // Fase 3: aplicar la masa fusionada y actualizar la estela de cada atractor.
+    // Fase 3: acumular la masa absorbida, reciclar las estrellas marcadas,
+    // aplicar la masa fusionada y actualizar la estela de cada atractor.
+    for (int i = num_attractors; i < N; ++i) {
+        if (respawn_target[i] == RESPAWN_NONE) continue;
+        if (respawn_target[i] != RESPAWN_ESCAPED) {
+            pending_mass[respawn_target[i] - 1] += bodies[i].mass;
+        }
+        respawn_star(&bodies[i], bodies, num_attractors, width, height);
+    }
     for (int k = 0; k < num_attractors; ++k) {
         bodies[k].mass += pending_mass[k] * ABSORPTION_FACTOR;
         push_trail(&trails[k], bodies[k].x, bodies[k].y);
@@ -308,20 +370,37 @@ void update_physics_seq(Body* bodies, int N, int num_attractors, float dt,
 // ---------------------------------------------------------------------------
 
 void update_physics_par(Body* bodies, int N, int num_attractors, float dt,
-                         int width, int height, Trail* trails, SimStats* stats) {
+                         int width, int height, Trail* trails, SimStats* stats,
+                         SimBuffers* buffers) {
     float pending_mass[MAX_ATTRACTORS] = {0};
     int collisions = 0;
     int escaped = 0;
     float total_ke = 0.0f;
 
-    // Una única región paralela con varias fases separadas por barreras
-    // explícitas evita el costo de crear/destruir hilos en cada fase
-    // (como pasaría con varios 'omp parallel for' seguidos).
+    float* accel_x = buffers->accel_x;
+    float* accel_y = buffers->accel_y;
+    unsigned char* respawn_target = buffers->respawn_target;
+
+    // Una única región paralela con varias fases evita el costo de crear y
+    // destruir el equipo de hilos en cada fase (como pasaría con varios
+    // 'omp parallel for' seguidos). Las fases se ordenan entre sí con las
+    // barreras IMPLÍCITAS que cada 'omp for' y cada 'omp single' colocan al
+    // final: no hacen falta barreras explícitas adicionales.
     #pragma omp parallel default(shared)
     {
-        // ---- Fase 1: fuerzas gravitacionales N x N + confinamiento + integración ----
-        // Cada hilo escribe únicamente en bodies[i] (su propio índice) y solo
-        // lee del resto: no hay condición de carrera posible en esta fase.
+        // ---- Fase 1a: aceleraciones sobre el estado ORIGINAL del frame ----
+        // Aquí `bodies` se usa SOLO en lectura y cada hilo escribe únicamente
+        // en accel_x[i] / accel_y[i]. Si esta fase también integrara las
+        // posiciones (como hacía la versión anterior), habría una condición de
+        // carrera: un hilo leería bodies[j] mientras otro hilo lo está
+        // escribiendo como su propio bodies[i].
+        //
+        // Se usa schedule(dynamic, 32) aunque la carga nominal sea uniforme
+        // (todo i recorre N vecinos) porque en CPUs con Hyper-Threading y
+        // escalado térmico los hilos no avanzan al mismo ritmo, y con reparto
+        // estático los que terminan temprano esperan en la barrera a los
+        // rezagados. Medido: schedule(static) resulta entre 11% y 20% más
+        // lento que este reparto dinámico (ver Anexo 3 del informe).
         #pragma omp for schedule(dynamic, 32)
         for (int i = 0; i < N; ++i) {
             float fx = 0.0f, fy = 0.0f;
@@ -339,62 +418,80 @@ void update_physics_par(Body* bodies, int N, int num_attractors, float dt,
             }
 
             apply_confinement(&bodies[i], width, height, &fx, &fy);
+            accel_x[i] = fx;
+            accel_y[i] = fy;
+        }
+        // Barrera implícita del 'omp for' anterior: nadie integra hasta que
+        // TODAS las aceleraciones del frame estén calculadas.
 
-            bodies[i].vx += fx * dt;
-            bodies[i].vy += fy * dt;
+        // ---- Fase 1b: integración (cada hilo escribe solo su propio bodies[i]) ----
+        #pragma omp for schedule(dynamic, 32)
+        for (int i = 0; i < N; ++i) {
+            bodies[i].vx += accel_x[i] * dt;
+            bodies[i].vy += accel_y[i] * dt;
             limit_velocity(&bodies[i]);
             bodies[i].x += bodies[i].vx * dt;
             bodies[i].y += bodies[i].vy * dt;
         }
 
-        // Barrera explícita: garantiza que TODAS las posiciones del frame ya
-        // estén actualizadas antes de evaluar colisiones (si no, un hilo
-        // podría comparar contra una posición "a medio actualizar").
-        #pragma omp barrier
-
-        // ---- Fase 2: colisiones estrella-atractor y reciclaje de estrellas perdidas ----
+        // ---- Fase 2: detectar colisiones y escapes ----
+        // Esta fase solo MARCA qué hacer con cada estrella: cada hilo escribe
+        // únicamente en respawn_target[i], su propio índice, y no toca ninguna
+        // otra estructura compartida. Por eso no necesita exclusión mutua.
+        //
+        // Deliberadamente NO se acumula aquí la masa absorbida ni se recicla la
+        // estrella. Hacerlo obligaría a serializar con `omp critical`, y aun
+        // así el resultado cambiaría entre corridas por dos motivos: la suma de
+        // flotantes no es asociativa (el orden de entrada a la sección crítica
+        // altera el total) y sim_rand() se consumiría en un orden distinto. Ambas
+        // cosas se resuelven difiriendo el trabajo a la fase 3.
+        //
+        // Los contadores agregados sí son memoria compartida, y se protegen con
+        // `reduction`: cada hilo acumula en una copia privada y OpenMP combina
+        // los parciales al cerrar el bucle. Al ser enteros, la suma es exacta y
+        // el resultado no depende del orden.
         #pragma omp for schedule(dynamic, 32) reduction(+:collisions, escaped)
         for (int i = num_attractors; i < N; ++i) {
-            bool recycled = false;
-            for (int k = 0; k < num_attractors && !recycled; ++k) {
+            respawn_target[i] = RESPAWN_NONE;
+            for (int k = 0; k < num_attractors; ++k) {
                 float dx = bodies[i].x - bodies[k].x;
                 float dy = bodies[i].y - bodies[k].y;
                 float dist = sqrtf(dx * dx + dy * dy);
                 float merge_radius = ATTRACTOR_BASE_RADIUS + bodies[k].mass * ATTRACTOR_RADIUS_SCALE;
                 if (dist < merge_radius) {
-                    // Sección crítica: varias estrellas de distintos hilos
-                    // pueden colisionar con el MISMO atractor en el mismo
-                    // frame, así que la escritura en pending_mass[] (memoria
-                    // compartida) y el uso de sim_rand() (no reentrante) dentro
-                    // de respawn_star() deben serializarse.
-                    #pragma omp critical(attractor_merge)
-                    {
-                        pending_mass[k] += bodies[i].mass;
-                        respawn_star(&bodies[i], bodies, num_attractors, width, height);
-                    }
+                    respawn_target[i] = (unsigned char)(k + 1);
                     collisions++;
-                    recycled = true;
+                    break;
                 }
             }
-            if (!recycled && has_escaped(&bodies[i], width, height)) {
-                #pragma omp critical(attractor_merge)
-                {
-                    respawn_star(&bodies[i], bodies, num_attractors, width, height);
-                }
+            if (respawn_target[i] == RESPAWN_NONE && has_escaped(&bodies[i], width, height)) {
+                respawn_target[i] = RESPAWN_ESCAPED;
                 escaped++;
             }
         }
 
-        #pragma omp barrier
-
-        // ---- Fase 3: aplicar la masa fusionada (num_attractors es pequeño: <= 4) ----
+        // ---- Fase 3: fusión de masa y reciclaje, en serie y en orden ----
+        // Se ejecuta en un solo hilo recorriendo los índices en orden
+        // ascendente, exactamente como la versión secuencial. Así la suma de
+        // pending_mass[] se hace siempre en el mismo orden y el generador
+        // pseudoaleatorio se consume en la misma secuencia, lo que hace que
+        // ambas versiones produzcan estados idénticos. El costo es
+        // despreciable: solo se procesan las pocas estrellas marcadas.
         #pragma omp single
         {
+            for (int i = num_attractors; i < N; ++i) {
+                if (respawn_target[i] == RESPAWN_NONE) continue;
+                if (respawn_target[i] != RESPAWN_ESCAPED) {
+                    pending_mass[respawn_target[i] - 1] += bodies[i].mass;
+                }
+                respawn_star(&bodies[i], bodies, num_attractors, width, height);
+            }
             for (int k = 0; k < num_attractors; ++k) {
                 bodies[k].mass += pending_mass[k] * ABSORPTION_FACTOR;
                 push_trail(&trails[k], bodies[k].x, bodies[k].y);
             }
         }
+        // Barrera implícita del 'omp single': la fase 4 ve el estado ya cerrado.
 
         // ---- Fase 4: energía cinética total del sistema (reducción) ----
         #pragma omp for reduction(+:total_ke) schedule(static)

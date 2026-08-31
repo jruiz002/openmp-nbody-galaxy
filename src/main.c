@@ -11,6 +11,7 @@
 #define DEFAULT_WIDTH 1024
 #define DEFAULT_HEIGHT 768
 #define DEFAULT_ATTRACTORS 2
+#define BENCHMARK_TIMESTEP (1.0f / 60.0f) // Paso fijo usado en modo benchmark
 #define BACKGROUND_STAR_COUNT 250
 
 // Modo de ejecución del cálculo físico.
@@ -155,6 +156,16 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+    // Buffers de trabajo de la simulacion (aceleraciones y marcas de
+    // reciclaje). Se reservan una sola vez, fuera del bucle de frames.
+    SimBuffers buffers;
+    if (!init_sim_buffers(&buffers, config.N)) {
+        fprintf(stderr, "Error: No se pudo asignar memoria para los buffers de simulacion.\n");
+        free(bodies);
+        clean_render(window, renderer);
+        return EXIT_FAILURE;
+    }
+
     Trail trails[MAX_ATTRACTORS];
     init_attractors(bodies, config.num_attractors, config.width, config.height);
     init_stars(bodies, config.N, config.num_attractors, config.width, config.height);
@@ -163,6 +174,7 @@ int main(int argc, char** argv) {
     BackgroundStar* starfield = create_starfield(BACKGROUND_STAR_COUNT, config.width, config.height);
     if (!starfield) {
         fprintf(stderr, "Error: No se pudo asignar memoria para el campo de estrellas de fondo.\n");
+        free_sim_buffers(&buffers);
         free(bodies);
         clean_render(window, renderer);
         return EXIT_FAILURE;
@@ -211,12 +223,21 @@ int main(int argc, char** argv) {
         last_time = current_time;
         if (dt > 0.05f) dt = 0.05f; // Evita saltos grandes si hubo lag puntual
 
+        // En modo benchmark se usa un paso de tiempo FIJO: el objetivo es
+        // comparar el costo de computo entre configuraciones, y un dt tomado
+        // del reloj haria que cada corrida simulara una trayectoria distinta,
+        // impidiendo verificar que la version paralela y la secuencial
+        // producen el mismo resultado.
+        if (config.benchmark_frames > 0) dt = BENCHMARK_TIMESTEP;
+
         if (config.mode == MODE_SEQUENTIAL) {
             update_physics_seq(bodies, config.N, config.num_attractors, dt,
-                                config.width, config.height, trails, &stats);
+                                config.width, config.height, trails, &stats,
+                                &buffers);
         } else {
             update_physics_par(bodies, config.N, config.num_attractors, dt,
-                                config.width, config.height, trails, &stats);
+                                config.width, config.height, trails, &stats,
+                                &buffers);
         }
 
         float elapsed_seconds = (current_time - start_time) / 1000.0f;
@@ -265,6 +286,7 @@ int main(int argc, char** argv) {
                total_frames, elapsed_ms, avg_fps);
     }
 
+    free_sim_buffers(&buffers);
     free(starfield);
     free(bodies);
     if (blur_texture) {
